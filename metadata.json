@@ -1,0 +1,6 @@
+{
+  "name": "Vân Hà Studio — Landing Page 20 Trang",
+  "description": "Landing page trình bày 20 trang nội dung từ trên xuống dưới kèm thanh điều hướng chuyển trang trực quan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
