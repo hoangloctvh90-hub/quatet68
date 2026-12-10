@@ -92,11 +92,13 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_GREETING]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastFailedText, setLastFailedText] = useState('');
 
   const listEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -109,8 +111,10 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
 
   useEffect(() => {
     if (!isOpen) return;
-    listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [isOpen, messages, isLoading, errorMsg]);
+    listEndRef.current?.scrollIntoView({
+      behavior: streamingMsgId ? 'auto' : 'smooth',
+    });
+  }, [isOpen, messages, isLoading, errorMsg, streamingMsgId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -123,9 +127,15 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen]);
 
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   const sendMessage = async (rawText: string, isRetry = false) => {
     const trimmed = rawText.trim();
-    if (!trimmed || isLoading) return;
+    if (!trimmed || isLoading || streamingMsgId) return;
 
     setErrorMsg('');
     setLastFailedText('');
@@ -145,12 +155,76 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
       setInput('');
     }
 
-    // Only send real user/assistant dialogue after the initial greeting
     const apiMessages = conversationForApi
       .filter((m) => m.id !== 'welcome')
       .map((m) => ({ role: m.role, content: m.content }));
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setIsLoading(true);
+
+    const assistantId = `a-${Date.now()}`;
+    let fullTarget = '';
+    let shownLen = 0;
+    let streamFinished = false;
+    let addedBubble = false;
+    let typingTimer: number | null = null;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const stopTypingLoop = () => {
+      if (typingTimer !== null) {
+        window.clearInterval(typingTimer);
+        typingTimer = null;
+      }
+    };
+
+    const ensureAssistantBubble = (initialContent: string) => {
+      if (!addedBubble) {
+        addedBubble = true;
+        setIsLoading(false);
+        setStreamingMsgId(assistantId);
+        setMessages((prev) => [
+          ...prev,
+          { id: assistantId, role: 'assistant', content: initialContent },
+        ]);
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: initialContent } : m
+          )
+        );
+      }
+    };
+
+    const startTypingLoop = () => {
+      if (prefersReducedMotion) {
+        shownLen = fullTarget.length;
+        ensureAssistantBubble(fullTarget);
+        if (streamFinished) setStreamingMsgId(null);
+        return;
+      }
+
+      if (typingTimer !== null) return;
+      typingTimer = window.setInterval(() => {
+        if (controller.signal.aborted) {
+          stopTypingLoop();
+          return;
+        }
+        if (shownLen < fullTarget.length) {
+          const backlog = fullTarget.length - shownLen;
+          const step = Math.min(8, Math.max(2, Math.ceil(backlog * 0.12)));
+          shownLen = Math.min(fullTarget.length, shownLen + step);
+          ensureAssistantBubble(fullTarget.slice(0, shownLen));
+        } else if (streamFinished) {
+          stopTypingLoop();
+          setStreamingMsgId(null);
+        }
+      }, 22);
+    };
+
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -158,15 +232,15 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
         body: JSON.stringify({
           messages: apiMessages,
           context,
+          stream: true,
         }),
+        signal: controller.signal,
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
-        reply?: string;
-        error?: string;
-      };
+      const contentType = res.headers.get('content-type') || '';
 
-      if (!res.ok || !data.reply) {
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (res.status === 404) {
           throw new Error(
             'Chưa tìm thấy cổng kết nối /api/chat (cần có file functions/api/chat.ts trên GitHub).'
@@ -178,15 +252,83 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
         );
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          content: data.reply as string,
-        },
-      ]);
+      // Fallback if endpoint returned JSON instead of SSE
+      if (!contentType.includes('text/event-stream') || !res.body) {
+        const data = (await res.json().catch(() => ({}))) as {
+          reply?: string;
+          error?: string;
+        };
+        if (!data.reply) {
+          throw new Error(
+            data.error ||
+              'Trợ lý chưa nhận được phản hồi phù hợp. Bạn thử hỏi lại nhé.'
+          );
+        }
+        fullTarget = data.reply;
+        streamFinished = true;
+        startTypingLoop();
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split('\n');
+        sseBuffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+
+          let parsed: { delta?: string; error?: string; done?: boolean };
+          try {
+            parsed = JSON.parse(payload) as {
+              delta?: string;
+              error?: string;
+              done?: boolean;
+            };
+          } catch {
+            continue;
+          }
+
+          if (parsed.error) {
+            throw new Error(parsed.error);
+          }
+
+          if (parsed.delta) {
+            fullTarget += parsed.delta;
+            startTypingLoop();
+          }
+        }
+      }
+
+      streamFinished = true;
+      if (!fullTarget.trim()) {
+        throw new Error(
+          'Trợ lý chưa nhận được phản hồi phù hợp. Bạn thử hỏi lại nhé.'
+        );
+      }
+      startTypingLoop();
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        stopTypingLoop();
+        setIsLoading(false);
+        setStreamingMsgId(null);
+        return;
+      }
+      stopTypingLoop();
+      setStreamingMsgId(null);
+      setIsLoading(false);
+      if (addedBubble) {
+        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+      }
       const message =
         err instanceof Error && err.message
           ? err.message
@@ -194,7 +336,12 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
       setErrorMsg(message);
       setLastFailedText(trimmed);
     } finally {
-      setIsLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (!addedBubble) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -211,14 +358,18 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
   };
 
   const handleReset = () => {
+    abortControllerRef.current?.abort();
     setMessages([INITIAL_GREETING]);
     setErrorMsg('');
     setLastFailedText('');
+    setIsLoading(false);
+    setStreamingMsgId(null);
     setInput('');
     inputRef.current?.focus();
   };
 
-  const showQuickStarters = messages.length === 1 && !isLoading;
+  const isBusy = isLoading || Boolean(streamingMsgId);
+  const showQuickStarters = messages.length === 1 && !isBusy;
 
   return (
     <>
@@ -372,13 +523,13 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
               onKeyDown={handleInputKeyDown}
               placeholder="Hỏi về set quà, mệnh phong thủy, số lượng..."
               maxLength={600}
-              disabled={isLoading}
+              disabled={isBusy}
               aria-label="Nhập câu hỏi tư vấn Quà Tết"
               className="flex-1 min-w-0 h-10 px-3 rounded-lg border border-[#DFCFAF] bg-[#FAF5EC] text-[13px] text-[#2A0A0B] placeholder:text-[#8C6869] focus:outline-none focus:border-[#781214] disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={isLoading || !input.trim()}
+              disabled={isBusy || !input.trim()}
               aria-label="Gửi câu hỏi"
               className="w-10 h-10 rounded-lg bg-[#781214] hover:bg-[#5A0D0E] disabled:opacity-45 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
             >
