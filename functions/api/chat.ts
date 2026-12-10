@@ -43,6 +43,7 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
     const body = (await context.request.json().catch(() => ({}))) as {
       messages?: unknown;
       context?: AdvisorPageContext;
+      stream?: boolean;
     };
 
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
@@ -87,13 +88,17 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
       })),
     });
 
+    const wantsStream = Boolean(body.stream);
     let lastStatus = 502;
     let lastUpstreamMsg = '';
 
     for (const modelName of candidateModels) {
+      const action = wantsStream
+        ? 'streamGenerateContent?alt=sse&'
+        : 'generateContent?';
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         modelName
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      )}:${action}key=${encodeURIComponent(apiKey)}`;
 
       for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) {
@@ -107,6 +112,86 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
         });
 
         if (upstreamRes.ok) {
+          if (wantsStream && upstreamRes.body) {
+            const reader = upstreamRes.body.getReader();
+            const decoder = new TextDecoder();
+            const encoder = new TextEncoder();
+
+            const outStream = new ReadableStream<Uint8Array>({
+              async start(controller) {
+                let buffer = '';
+                let emittedAny = false;
+                try {
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() ?? '';
+
+                    for (const rawLine of lines) {
+                      const line = rawLine.trim();
+                      if (!line.startsWith('data:')) continue;
+                      const payload = line.slice(5).trim();
+                      if (!payload || payload === '[DONE]') continue;
+                      try {
+                        const parsed = JSON.parse(payload) as {
+                          candidates?: Array<{
+                            content?: { parts?: Array<{ text?: string }> };
+                          }>;
+                        };
+                        const text = parsed.candidates?.[0]?.content?.parts
+                          ?.map((p) => p.text ?? '')
+                          .join('');
+                        if (text) {
+                          emittedAny = true;
+                          controller.enqueue(
+                            encoder.encode(
+                              `data: ${JSON.stringify({ delta: text })}\n\n`
+                            )
+                          );
+                        }
+                      } catch {
+                        // Ignore partial/malformed SSE keepalive frames
+                      }
+                    }
+                  }
+                  if (!emittedAny) {
+                    controller.enqueue(
+                      encoder.encode(
+                        `data: ${JSON.stringify({
+                          error:
+                            'Trợ lý chưa nhận được phản hồi phù hợp. Bạn thử hỏi lại nhé.',
+                        })}\n\n`
+                      )
+                    );
+                  } else {
+                    controller.enqueue(encoder.encode('data: {"done":true}\n\n'));
+                  }
+                } catch {
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        error:
+                          'Kết nối phản hồi bị gián đoạn giữa chừng. Bạn thử lại nhé.',
+                      })}\n\n`
+                    )
+                  );
+                } finally {
+                  controller.close();
+                }
+              },
+            });
+
+            return new Response(outStream, {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+              },
+            });
+          }
+
           const data = (await upstreamRes.json()) as {
             candidates?: Array<{
               content?: { parts?: Array<{ text?: string }> };
@@ -131,7 +216,6 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
         };
         lastUpstreamMsg = errJson.error?.message || '';
 
-        // Stop immediately if the API key itself is invalid/unauthorized
         if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
           return jsonResponse(
             {
@@ -141,7 +225,6 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
           );
         }
 
-        // If model name is not found (404), skip retrying same model and move to next candidate
         if (lastStatus === 404) {
           break;
         }
