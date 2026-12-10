@@ -1051,6 +1051,15 @@ export function GiftBoxBuilder({
                           {activeBudget.label}.
                         </p>
                       )}
+                      {unlockedServicesList.length > 0 && (
+                        <p className="text-xs font-medium text-[#166534] mt-1">
+                          Dịch vụ miễn phí: Bạn được{' '}
+                          <span className="font-semibold">
+                            {unlockedServicesList.join(', ')}
+                          </span>{' '}
+                          cho đơn hàng này
+                        </p>
+                      )}
                     </div>
 
                     <button
