@@ -1,14 +1,31 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SLIDES } from './data/slides';
+import type { AdvisorPageContext } from './data/consultantPrompt';
 import { TopBar, type MainTab } from './components/TopBar';
 import { SlideIndexModal, SlideNavigator } from './components/SlideNavigator';
 import { CatalogueSlides } from './components/CatalogueSlides';
 import { GiftBoxBuilder } from './components/GiftBoxBuilder';
+import { GiftAdvisorChat } from './components/GiftAdvisorChat';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('catalogue');
   const [activeSlide, setActiveSlide] = useState(0);
   const [indexOpen, setIndexOpen] = useState(false);
+  const [builderCtx, setBuilderCtx] = useState<Partial<AdvisorPageContext>>({});
+
+  const handleBuilderContextChange = useCallback((ctx: Partial<AdvisorPageContext>) => {
+    setBuilderCtx(ctx);
+  }, []);
+
+  const advisorContext = useMemo<AdvisorPageContext>(() => {
+    const currentSlide = SLIDES[activeSlide];
+    return {
+      activeTab,
+      activeSlideNumber: currentSlide?.number,
+      activeSlideTitle: currentSlide?.title,
+      ...builderCtx,
+    };
+  }, [activeSlide, activeTab, builderCtx]);
 
   const scrollToSlide = useCallback((index: number) => {
     const clamped = Math.max(0, Math.min(SLIDES.length - 1, index));
@@ -149,9 +166,14 @@ export default function App() {
             onOpenBuilder={() => handleSelectTab('builder')}
           />
         ) : (
-          <GiftBoxBuilder onBackToCatalogue={() => handleSelectTab('catalogue')} />
+          <GiftBoxBuilder
+            onBackToCatalogue={() => handleSelectTab('catalogue')}
+            onContextChange={handleBuilderContextChange}
+          />
         )}
       </main>
+
+      <GiftAdvisorChat context={advisorContext} />
     </div>
   );
 }

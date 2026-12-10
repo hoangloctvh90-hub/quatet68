@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -24,14 +24,19 @@ import {
   type BudgetTierId,
   type DrinkOptionId,
 } from '../data/builderData';
+import type { AdvisorPageContext } from '../data/consultantPrompt';
 import { ZALO_CONTACTS } from '../data/slides';
 import { MediaFrame } from './MediaFrame';
 
 interface GiftBoxBuilderProps {
   onBackToCatalogue: () => void;
+  onContextChange?: (ctx: Partial<AdvisorPageContext>) => void;
 }
 
-export function GiftBoxBuilder({ onBackToCatalogue }: GiftBoxBuilderProps) {
+export function GiftBoxBuilder({
+  onBackToCatalogue,
+  onContextChange,
+}: GiftBoxBuilderProps) {
   const [selectedBudgetId, setSelectedBudgetId] = useState<BudgetTierId>('350_550');
   const [selectedPkgId, setSelectedPkgId] = useState<string>(PACKAGING_OPTIONS[0].id);
   const [selectedLayoutId, setSelectedLayoutId] = useState<string>(
@@ -105,6 +110,28 @@ export function GiftBoxBuilder({ onBackToCatalogue }: GiftBoxBuilderProps) {
   const currentJarsTotal = selectedJarLines.reduce((sum, item) => sum + item.lineTotal, 0);
   const ingredientsPerBox = currentJarsTotal + (activeDrinkObj ? activeDrinkObj.price : 0);
   const unitBoxPrice = activePkg.price + ingredientsPerBox;
+
+  useEffect(() => {
+    if (!onContextChange) return;
+    onContextChange({
+      budgetLabel: activeBudget.label,
+      packageName: activePkg.name,
+      layoutLabel: activeLayout.label,
+      drinkLabel: activeDrinkObj
+        ? `${activeDrinkObj.name} (${activeDrinkObj.sizeLabel})`
+        : 'Không kèm rượu/trà',
+      selectedJars: selectedJarLines.map((item) => item.jar.name),
+      boxQuantity,
+    });
+  }, [
+    activeBudget.label,
+    activeDrinkObj,
+    activeLayout.label,
+    activePkg.name,
+    boxQuantity,
+    onContextChange,
+    selectedJarLines,
+  ]);
 
   const getEffectiveMaxBudget = (
     baseCostWithDrink: number,
