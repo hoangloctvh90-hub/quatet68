@@ -167,9 +167,14 @@ export function GiftAdvisorChat({ context }: GiftAdvisorChatProps) {
       };
 
       if (!res.ok || !data.reply) {
+        if (res.status === 404) {
+          throw new Error(
+            'Chưa tìm thấy cổng kết nối /api/chat (cần có file functions/api/chat.ts trên GitHub).'
+          );
+        }
         throw new Error(
           data.error ||
-            'Chưa thể kết nối trợ lý tư vấn lúc này. Bạn thử lại hoặc nhắn Zalo 0909.401.496 nhé.'
+            `Chưa thể kết nối trợ lý tư vấn lúc này (mã ${res.status}). Bạn thử lại hoặc nhắn Zalo 0909.401.496 nhé.`
         );
       }
 
