@@ -74,8 +74,8 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
 
     const customModel = context.env.GEMINI_MODEL?.trim();
     const candidateModels = customModel
-      ? [customModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+      ? [customModel, 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+      : ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
     const requestBody = JSON.stringify({
       system_instruction: {
@@ -95,45 +95,56 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
         modelName
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const upstreamRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: requestBody,
-      });
-
-      if (upstreamRes.ok) {
-        const data = (await upstreamRes.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-        };
-
-        const reply = data.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text ?? '')
-          .join('')
-          .trim();
-
-        if (reply) {
-          return jsonResponse({ reply });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 500));
         }
-        lastStatus = 502;
-        continue;
-      }
 
-      lastStatus = upstreamRes.status;
-      const errJson = (await upstreamRes.json().catch(() => ({}))) as {
-        error?: { message?: string };
-      };
-      lastUpstreamMsg = errJson.error?.message || '';
+        const upstreamRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: requestBody,
+        });
 
-      // Stop trying fallback models if the API key itself is invalid/unauthorized
-      if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
-        return jsonResponse(
-          {
-            error: `GEMINI_API_KEY trên Cloudflare chưa hợp lệ hoặc chưa được cấp quyền (${lastStatus}). Bạn kiểm tra lại mã key trong Variables and Secrets nhé.`,
-          },
-          lastStatus
-        );
+        if (upstreamRes.ok) {
+          const data = (await upstreamRes.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+            }>;
+          };
+
+          const reply = data.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text ?? '')
+            .join('')
+            .trim();
+
+          if (reply) {
+            return jsonResponse({ reply });
+          }
+          lastStatus = 502;
+          break;
+        }
+
+        lastStatus = upstreamRes.status;
+        const errJson = (await upstreamRes.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        lastUpstreamMsg = errJson.error?.message || '';
+
+        // Stop immediately if the API key itself is invalid/unauthorized
+        if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
+          return jsonResponse(
+            {
+              error: `GEMINI_API_KEY trên Cloudflare chưa hợp lệ hoặc chưa được cấp quyền (${lastStatus}). Bạn kiểm tra lại mã key trong Variables and Secrets nhé.`,
+            },
+            lastStatus
+          );
+        }
+
+        // If model name is not found (404), skip retrying same model and move to next candidate
+        if (lastStatus === 404) {
+          break;
+        }
       }
     }
 
