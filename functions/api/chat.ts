@@ -72,63 +72,89 @@ export async function onRequestPost(context: CloudflareContext): Promise<Respons
       return jsonResponse({ error: 'Vui lòng nhập câu hỏi cần tư vấn.' }, 400);
     }
 
-    const model = context.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const customModel = context.env.GEMINI_MODEL?.trim();
+    const candidateModels = customModel
+      ? [customModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
-    const upstreamRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: buildTranGiaoSystemInstruction(body.context) }],
-        },
-        contents: cleanedMessages.map((msg) => ({
-          role: msg.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: msg.content }],
-        })),
-      }),
+    const requestBody = JSON.stringify({
+      system_instruction: {
+        parts: [{ text: buildTranGiaoSystemInstruction(body.context) }],
+      },
+      contents: cleanedMessages.map((msg) => ({
+        role: msg.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: msg.content }],
+      })),
     });
 
-    if (!upstreamRes.ok) {
-      if (upstreamRes.status === 429) {
+    let lastStatus = 502;
+    let lastUpstreamMsg = '';
+
+    for (const modelName of candidateModels) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelName
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      const upstreamRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody,
+      });
+
+      if (upstreamRes.ok) {
+        const data = (await upstreamRes.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+
+        const reply = data.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? '')
+          .join('')
+          .trim();
+
+        if (reply) {
+          return jsonResponse({ reply });
+        }
+        lastStatus = 502;
+        continue;
+      }
+
+      lastStatus = upstreamRes.status;
+      const errJson = (await upstreamRes.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      lastUpstreamMsg = errJson.error?.message || '';
+
+      // Stop trying fallback models if the API key itself is invalid/unauthorized
+      if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
         return jsonResponse(
           {
-            error:
-              'Hệ thống tư vấn đang có nhiều lượt hỏi cùng lúc. Bạn thử lại sau ít giây nhé.',
+            error: `GEMINI_API_KEY trên Cloudflare chưa hợp lệ hoặc chưa được cấp quyền (${lastStatus}). Bạn kiểm tra lại mã key trong Variables and Secrets nhé.`,
           },
-          429
+          lastStatus
         );
       }
+    }
+
+    if (lastStatus === 429 || lastStatus === 503) {
       return jsonResponse(
         {
           error:
-            'Không thể kết nối trợ lý tư vấn lúc này. Bạn có thể nhắn Zalo 0909.401.496 để được hỗ trợ ngay.',
+            'Hệ thống AI đang quá tải tạm thời. Bạn bấm "Thử gửi lại" sau vài giây hoặc nhắn Zalo 0909.401.496 nhé.',
         },
-        502
+        lastStatus
       );
     }
 
-    const data = (await upstreamRes.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-
-    const reply = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? '')
-      .join('')
-      .trim();
-
-    if (!reply) {
-      return jsonResponse(
-        { error: 'Trợ lý chưa nhận được phản hồi phù hợp. Bạn thử hỏi lại nhé.' },
-        502
-      );
-    }
-
-    return jsonResponse({ reply });
+    return jsonResponse(
+      {
+        error: lastUpstreamMsg
+          ? `Lỗi kết nối AI (${lastStatus}): ${lastUpstreamMsg}`
+          : `Chưa thể kết nối trợ lý tư vấn lúc này (mã ${lastStatus}). Bạn có thể nhắn Zalo 0909.401.496 để được hỗ trợ ngay.`,
+      },
+      502
+    );
   } catch {
     return jsonResponse(
       {
