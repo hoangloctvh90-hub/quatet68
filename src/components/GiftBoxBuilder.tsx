@@ -44,7 +44,7 @@ export function GiftBoxBuilder({ onBackToCatalogue }: GiftBoxBuilderProps) {
   const [selectedDrink, setSelectedDrink] = useState<DrinkOptionId | null>(
     PACKAGING_OPTIONS[0].layouts[0].allowedDrinks[0] ?? null
   );
-  const [boxQuantity, setBoxQuantity] = useState<number>(20);
+  const [boxQuantity, setBoxQuantity] = useState<number>(1);
   const [wantHandwriting, setWantHandwriting] = useState<boolean>(true);
   const [wantLogo, setWantLogo] = useState<boolean>(true);
   const [wantCustomCard, setWantCustomCard] = useState<boolean>(true);
